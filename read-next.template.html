@@ -1,0 +1,408 @@
+<script>
+(function () {
+  var GA4_ID = 'G-XXXXXXXXXX';                 // <-- your GA4 Measurement ID
+  if (!/^G-[A-Z0-9]+$/.test(GA4_ID)) return;   // not set -> skip loading GA4
+
+  // GA4 dataLayer/gtag boilerplate. Doesn't load anything or set cookies
+  // by itself — that only happens in rnLoadGa() once consent is real.
+  window.dataLayer = window.dataLayer || [];
+  window.gtag = window.gtag || function () { dataLayer.push(arguments); };
+
+  // Prevents loading GA4 more than once.
+  var rnGaLoaded = false;
+
+  // Injects gtag.js and starts GA4. Only place that talks to Google.
+  function rnLoadGa() {
+    if (rnGaLoaded) return;
+    rnGaLoaded = true;
+    var s = document.createElement('script');
+    s.async = true;
+    s.src = 'https://www.googletagmanager.com/gtag/js?id=' + GA4_ID;
+    document.head.appendChild(s);
+    gtag('js', new Date());
+    // send_page_view:false keeps this property focused on the widget's own
+    // events. Flip to true (or delete the option) if you also want pageviews.
+    gtag('config', GA4_ID, { send_page_view: false });
+  }
+
+  // ---- STEP 0 — consent gate ----
+  // atlutd.com serves CookiePro (cookie-cdn.cookiepro.com), which is
+  // OneTrust's product: it sets the same OptanonConsent cookie and calls the
+  // same OptanonWrapper callback, so this check works unchanged.
+  // Reads OneTrust's cookie directly instead of trusting its "default
+  // active groups" state, which can show Performance Cookies as granted
+  // before anyone has clicked anything. Real consent requires both:
+  //   - interactionCount > 0 → visitor has actually acted on the banner
+  //   - groups has 'C0002:1' → Performance Cookies category is on
+  // 'C0002' is OneTrust's standard default ID for the Performance Cookies
+  // category, but confirm it in your own OneTrust admin (Cookies ->
+  // Categories) before relying on it — custom templates can renumber it.
+  // If your club uses a different CMP (Cookiebot, CookieYes, a custom
+  // banner, etc.), replace this whole function with whatever check tells
+  // you consent for analytics cookies was actually granted.
+  function rnHasRealConsent() {
+    var match = document.cookie.match(/OptanonConsent=([^;]+)/);
+    if (!match) return false;
+    var params = new URLSearchParams(decodeURIComponent(match[1]));
+    var interactionCount = parseInt(params.get('interactionCount') || '0', 10);
+    var groups = params.get('groups') || '';
+    return interactionCount > 0 && groups.indexOf('C0002:1') !== -1;
+  }
+
+  // Returning visitors: consent cookie is already set, so load right away.
+  if (rnHasRealConsent()) rnLoadGa();
+
+  // First-time visitors: OneTrust calls this on every consent change.
+  // Chain onto any existing OptanonWrapper instead of overwriting it.
+  var rnPriorOptanonWrapper = window.OptanonWrapper;
+  window.OptanonWrapper = function () {
+    if (typeof rnPriorOptanonWrapper === 'function') rnPriorOptanonWrapper();
+    if (rnHasRealConsent()) rnLoadGa();
+  };
+})();
+</script>
+
+<style>
+  :root{
+    /* STEP 1 — brand color. Taken from atlutd.com's own theme tokens:
+       --theme-backgroundhovercolor is #A01E2D (United red). The site's
+       dominant token is #000000 (black) — swap if you prefer black accents. */
+    --rn-brand:#A01E2D;
+    --rn-radius:14px;
+  }
+
+  #rn-next{
+    position:fixed;
+    left:16px;
+    bottom:16px;
+    right:auto;
+    transform:translateY(160%);
+    width:min(450px, calc(100vw - 32px));
+    background:#fff;
+    border:0;
+    border-radius:var(--rn-radius);
+    box-shadow:0 8px 24px rgba(0,0,0,.16);
+    display:flex;
+    align-items:stretch;
+    gap:0;
+    overflow:hidden;
+    z-index:2147483000;            /* sit above sticky nav / chat bubbles */
+    opacity:0;
+    transition:transform .4s cubic-bezier(.22,.61,.36,1), opacity .4s ease;
+    font-family:inherit;           /* match the page's font; sans-serif is the page's own fallback */
+    text-decoration:none;
+    color:inherit;
+  }
+  #rn-next.rn-show{
+    transform:translateY(0);
+    opacity:1;
+  }
+
+  #rn-next .rn-thumb{
+    flex:0 0 138px;
+    align-self:flex-start;         /* top-aligned; keep the 16:9 box (no stretch) */
+    aspect-ratio:16 / 9;           /* match source ratio so nothing is cropped */
+    margin:10px 0 10px 10px;
+    border-radius:8px;
+    background-size:cover;
+    background-position:center;
+    background-color:#e6e9ea;
+  }
+
+  #rn-next .rn-body{
+    flex:1 1 auto;
+    padding:9px 30px 9px 11px;     /* right room for the chevron + close */
+    min-width:0;
+    display:flex;
+    flex-direction:column;
+    justify-content:flex-start;
+    gap:3px;
+  }
+
+  #rn-next .rn-kicker{
+    font-size:10px;
+    font-weight:700;
+    text-transform:uppercase;
+    color:var(--rn-brand);
+  }
+
+  #rn-next .rn-title{
+    font-size:14px;
+    font-weight:700;
+    line-height:1.25;
+    color:#111;
+    display:-webkit-box;
+    -webkit-line-clamp:2;
+    line-clamp:2;
+    -webkit-box-orient:vertical;
+    overflow:hidden;
+    max-height:2.6em;                       /* ~2 lines */
+    transition:max-height .55s cubic-bezier(.4,0,.2,1);
+  }
+
+  #rn-next .rn-desc{
+    font-size:12px;
+    line-height:1.3;
+    color:#666;
+    display:-webkit-box;
+    -webkit-line-clamp:2;
+    line-clamp:2;
+    -webkit-box-orient:vertical;
+    overflow:hidden;
+    max-height:2.7em;                       /* ~2 lines */
+    transition:max-height .55s cubic-bezier(.4,0,.2,1);
+  }
+
+  /* DESKTOP HOVER — expand to reveal the full title + sub copy.
+     Card is bottom-anchored, so it grows upward. Skipped on touch/mobile. */
+  @media (hover:hover) and (min-width:601px){
+    #rn-next:hover .rn-title,
+    #rn-next:focus-within .rn-title,
+    #rn-next:hover .rn-desc,
+    #rn-next:focus-within .rn-desc{
+      -webkit-line-clamp:none;
+      line-clamp:none;
+      max-height:8em;
+    }
+  }
+
+  /* slim chevron instead of a full-width button row — saves vertical space */
+  #rn-next .rn-chevron{
+    position:absolute;
+    right:8px;
+    top:50%;
+    transform:translateY(-50%);
+    color:var(--rn-brand);
+    font-size:22px;
+    line-height:1;
+    font-weight:700;
+  }
+
+  #rn-next .rn-close{
+    position:absolute;
+    top:4px;
+    right:5px;
+    width:32px;
+    height:32px;
+    border:none;
+    background:rgba(255,255,255,.85);
+    border-radius:50%;
+    color:#888;
+    font-size:23px;
+    line-height:32px;
+    text-align:center;
+    cursor:pointer;
+    padding:0;
+  }
+  #rn-next .rn-close:hover{ background:#fff; color:#000; }
+
+  @media (max-width:600px){
+    #rn-next{
+      left:12px;
+      right:12px;
+      bottom:70px;
+      width:auto;                  /* full-width slim bar on phones */
+    }
+    #rn-next .rn-thumb{ flex-basis:104px; }   /* still 16:9, just narrower */
+    #rn-next .rn-desc{ display:none; }        /* keep the bar short on phones */
+  }
+</style>
+
+<script>
+(function () {
+  // ---- STEP 2 — point this at your GitHub Pages index ----
+  // Set once build-article-index.yml has run at least once in your repo:
+  // https://avis-ignota.github.io/united-read-next/articles-recent.json
+  var ARTICLE_INDEX_URL = 'https://avis-ignota.github.io/united-read-next/articles-recent.json';
+
+  // ---- STEP 3 — behavior knobs ----
+  var SCROLL_TRIGGER = 0.35;     // reveal after this % of the ARTICLE is scrolled
+  var SHORT_PAGE_MS  = 4000;     // articles too short to scroll reveal after this dwell (ms)
+  var READ_DIRECTION = 'older';  // 'older' = keep reading down the feed (recommended;
+                                 // newest article -> 2nd-newest, wraps at the oldest).
+                                 // 'newer' = walk toward the latest (newest wraps to oldest).
+  var GA4_ENABLED    = true;     // fire a GA4 event on impression + click
+
+  // ---- STEP 2b — slugs under /news/ that are hubs, not individual articles ----
+  // Audited on atlutd.com: every entry below is the first path segment of a
+  // listing or series URL in /sitemap.xml, and none of them carries a
+  // publish date. Verified that no real article slug collides with this list.
+  // Individual articles are flat (/news/<slug>); only hubs and series nest
+  // (/news/behind-the-stripes/<slug>, /news/longform/<slug>), and the regex
+  // below captures just the first segment, so nested URLs land here and are
+  // skipped — which is what we want.
+  var CATEGORY_SLUGS = {
+    'index':1,'latest':1,'archive':1,'topics':1,'players':1,
+    'competitions':1,'match-recaps':1,'transfer-tracker':1,
+    // series hubs — nested article URLs collapse to these
+    'behind-the-stripes':1,'longform':1
+    // add any club-specific hub/series slugs you find here
+  };
+
+  function currentSlug() {
+    var m = location.pathname.match(/\/news\/([^/?#]+)/);
+    return m ? m[1].toLowerCase() : '';
+  }
+
+  var thisSlug = currentSlug();
+  // Only run on real article pages.
+  if (!thisSlug || CATEGORY_SLUGS[thisSlug]) return;
+
+  // Don't pester the same reader twice for the same article this session.
+  var dismissKey = 'rn-dismissed:' + thisSlug;
+  try { if (sessionStorage.getItem(dismissKey)) return; } catch (e) {}
+
+  function ga(name, params) {
+    if (!GA4_ENABLED) return;
+    try { if (typeof gtag === 'function') gtag('event', name, params || {}); } catch (e) {}
+  }
+
+  // ---- Decide which article comes "next" ----
+  function pickNext(list) {
+    // Sort newest-first by exact publish time when available (falls back to the
+    // date-only field), so multiple articles posted the same day order correctly.
+    var sorted = list.slice().sort(function (a, b) {
+      return (b.published || b.date || '').localeCompare(a.published || a.date || '');
+    });
+
+    var idx = -1;
+    for (var i = 0; i < sorted.length; i++) {
+      if (sorted[i].slug === thisSlug) { idx = i; break; }
+    }
+
+    // Current article not in the index yet (just published / older than the
+    // index window) — surface the newest article that isn't this page.
+    if (idx === -1) {
+      for (var j = 0; j < sorted.length; j++) {
+        if (sorted[j].slug !== thisSlug) return sorted[j];
+      }
+      return null;
+    }
+
+    // Walk in ONE consistent direction and wrap at the ends, so "next" always
+    // advances through the feed instead of bouncing between two adjacent
+    // stories. newest-first array: -1 = newer, +1 = older.
+    var step = READ_DIRECTION === 'newer' ? -1 : 1;
+    var nextIdx = idx + step;
+    if (nextIdx < 0) nextIdx = sorted.length - 1;     // past newest -> oldest
+    if (nextIdx >= sorted.length) nextIdx = 0;        // past oldest -> newest
+
+    var pick = sorted[nextIdx] || null;
+    // Never surface the article the reader is already on (1-article index).
+    if (pick && pick.slug === thisSlug) pick = null;
+    return pick;
+  }
+
+  function render(article) {
+    if (!article || !article.url) return;
+
+    var card = document.createElement('a');
+    card.id = 'rn-next';
+    card.href = article.url;
+    card.setAttribute('aria-label', 'Next article: ' + decodeEntities(article.title));
+
+    var thumb = '';
+    if (article.thumb) {
+      // Background images aren't announced by screen readers, so expose the
+      // article title as the thumbnail's accessible name (role="img" + aria-label).
+      thumb = '<div class="rn-thumb" role="img" aria-label="' + escapeHtml(article.title) +
+              '" style="background-image:url(\'' +
+              article.thumb.replace(/'/g, "%27") + '\')"></div>';
+    }
+
+    var desc = article.desc
+      ? '<div class="rn-desc">' + escapeHtml(article.desc) + '</div>'
+      : '';
+
+    card.innerHTML =
+      thumb +
+      '<div class="rn-body">' +
+        '<div class="rn-kicker">Next Article</div>' +
+        '<div class="rn-title">' + escapeHtml(article.title) + '</div>' +
+        desc +
+      '</div>' +
+      '<span class="rn-chevron" aria-hidden="true">›</span>' +
+      '<button class="rn-close" type="button" aria-label="Dismiss">×</button>';
+
+    document.body.appendChild(card);
+
+    // Close button
+    card.querySelector('.rn-close').addEventListener('click', function (e) {
+      e.preventDefault();
+      e.stopPropagation();
+      card.classList.remove('rn-show');
+      try { sessionStorage.setItem(dismissKey, '1'); } catch (err) {}
+    });
+
+    // Click-through tracking. GA4 truncates event-param values at 100 chars,
+    // and full article URLs can exceed that — so send the short /news/<slug>
+    // path as the destination. to_article (the slug) is the unique key;
+    // reconstruct the full URL as your domain + to_url if needed.
+    card.addEventListener('click', function () {
+      var toPath = article.url;
+      try { toPath = new URL(article.url).pathname; } catch (e) {}
+      ga('read_next_click', {
+        from_article: thisSlug,         // slug of the page clicked FROM
+        to_article: article.slug || '', // slug of the article clicked TO
+        to_url: toPath                  // e.g. /news/vic-fangio-...
+      });
+    });
+
+    // ---- Reveal: percentage-based so short articles still trigger ----
+    var shown = false;
+    function reveal() {
+      if (shown) return;
+      shown = true;
+      card.classList.add('rn-show');
+      ga('read_next_impression', { from_article: thisSlug, to_article: article.slug || '' });
+      window.removeEventListener('scroll', onScroll);
+      clearTimeout(shortTimer);
+    }
+    function onScroll() {
+      if (shown) return;
+      var scrolled = window.pageYOffset || document.documentElement.scrollTop;
+      var docH = document.documentElement.scrollHeight - window.innerHeight;
+      if (docH <= 0) { reveal(); return; }            // page doesn't scroll -> show
+      if (scrolled / docH >= SCROLL_TRIGGER) reveal();
+    }
+    window.addEventListener('scroll', onScroll, { passive: true });
+    // Safety net: articles too short to scroll past the threshold reveal after a dwell.
+    var shortTimer = setTimeout(function () {
+      var docH = document.documentElement.scrollHeight - window.innerHeight;
+      if (docH < window.innerHeight * 0.5) reveal();
+    }, SHORT_PAGE_MS);
+    onScroll(); // in case the page loads already scrolled
+  }
+
+  // Source titles/descriptions may already contain HTML entities as text
+  // (e.g. "&#x2018;" for a curly quote). Decode them first, then re-escape so
+  // the card shows the real character instead of the literal entity, while
+  // still being safe against injected markup ("&lt;script&gt;" -> "&lt;script&gt;").
+  function decodeEntities(s) {
+    var t = document.createElement('textarea');
+    t.innerHTML = String(s);
+    return t.value;
+  }
+
+  function escapeHtml(s) {
+    return decodeEntities(s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+  }
+
+  // ---- Load the index and go ----
+  fetch(ARTICLE_INDEX_URL, { cache: 'no-cache' })
+    .then(function (r) { return r.json(); })
+    .then(function (list) {
+      if (!Array.isArray(list) || !list.length) return;
+      render(pickNext(list));
+    })
+    .catch(function (err) {
+      // Fail silent — the widget is purely additive.
+      if (window.console) console.warn('[read-next] index load failed:', err);
+    });
+
+  // GA4 is loaded by the STEP 0 block at the top of this file, so gtag()
+  // exists and the events above land in your widget's GA4 property.
+})();
+</script>

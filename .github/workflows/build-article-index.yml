@@ -1,0 +1,215 @@
+name: Build Article Index
+
+on:
+  schedule:
+    # Three runs/day, times pinned for EDT (summer). GitHub cron is UTC-only and
+    # can't follow DST, so in winter (EST) these land ~1 hour earlier.
+    - cron: '0 13 * * *'    # 9:00 AM ET (EDT)
+    - cron: '0 16 * * *'    # 12:00 PM ET (EDT)
+    - cron: '0 2 * * *'     # 10:00 PM ET (EDT)
+  workflow_dispatch:   # manual run from the Actions tab. Unlike the Falcons
+                       # version there is no FULL_SCAN: there is only one
+                       # sitemap, so every run already sees the whole window.
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write   # required so the final step can commit articles.json back to the repo
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build article index from the stories sitemap
+        run: |
+          node --max-old-space-size=4096 << 'EOF'
+          const https = require('https');
+          const fs = require('fs');
+
+          // ---- STEP A: point these at your club ----
+          const DOMAIN = 'https://www.atlutd.com';   // no trailing slash
+          // A Google News sitemap: one request returns, per article, the URL,
+          // the title, the exact publication timestamp AND a pre-cropped 16:9
+          // image (1280x720). That is why this workflow has no thumbnail or
+          // timestamp hydration pass — unlike the NFL-CMS version, which had
+          // to fetch every article page for those.
+          const STORIES_SITEMAP = `${DOMAIN}/sitemap-stories.xml`;
+
+          const MAX_DESC_BACKFILL = 300;  // article pages fetched per run, for og:description only
+          const BATCH_SIZE = 5;
+          const HYDRATE_WINDOW = 500;     // headroom over RECENT_COUNT (300)
+          const RECENT_COUNT = 300;       // how many the widget loads
+
+          // Only these languages reach the widget. The sitemap carries
+          // <news:language> per article, so this is an exact CMS signal rather
+          // than a guess. atlutd.com publishes only 'en' today (verified: no
+          // /es or /noticias section exists), but if a Spanish desk is ever
+          // added this keeps it out of an English reader's feed for free.
+          const LANG_ALLOW = new Set(['en']);
+
+          // Hub / series slugs under /news/ that are NOT individual articles.
+          // Audited against /sitemap.xml on atlutd.com; none carries a publish
+          // date, and no real article slug collides with them.
+          // Keep this set identical to the CATEGORY_SLUGS in
+          // read-next.template.html — a mismatch means a hub page could get
+          // treated as an article, or vice versa.
+          const CATEGORY_SLUGS = new Set([
+            'index','latest','archive','topics','players',
+            'competitions','match-recaps','transfer-tracker',
+            'behind-the-stripes','longform'
+          ]);
+
+          function get(url) {
+            return new Promise((resolve, reject) => {
+              const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
+                if (res.statusCode === 301 || res.statusCode === 302) {
+                  return get(res.headers.location).then(resolve).catch(reject);
+                }
+                let data = '';
+                res.on('data', chunk => data += chunk);
+                res.on('end', () => resolve(data));
+              });
+              req.on('error', reject);
+              req.setTimeout(20000, () => { req.destroy(); reject(new Error('timeout')); });
+            });
+          }
+
+          // atlutd.com emits <meta content="..." property="og:x"> — the REVERSE
+          // of the NFL CMS attribute order — so both orders must be tried or
+          // this silently returns empty strings on every page.
+          function meta(html, key) {
+            const a = html.match(new RegExp('<meta[^>]+(?:property|name)="' + key + '"[^>]+content="([^"]*)"'));
+            if (a) return a[1];
+            const b = html.match(new RegExp('<meta[^>]+content="([^"]*)"[^>]+(?:property|name)="' + key + '"'));
+            return b ? b[1] : '';
+          }
+
+          function decodeXml(s) {
+            return String(s)
+              .replace(/&#x27;|&#39;/g, "'")
+              .replace(/&quot;/g, '"')
+              .replace(/&lt;/g, '<')
+              .replace(/&gt;/g, '>')
+              .replace(/&#xA0;|&nbsp;/g, ' ')
+              .replace(/&amp;/g, '&')
+              .replace(/\s+/g, ' ')
+              .trim();
+          }
+
+          // Articles on atlutd.com are flat: /news/<slug>. Only hubs and series
+          // nest (/news/behind-the-stripes/<slug>). Returning the segment count
+          // lets the caller drop nested URLs without having to enumerate every
+          // series name, so a new series needs no code change.
+          function pathInfo(url) {
+            const m = url.match(/\/news\/([^?#]*)/);
+            if (!m) return { slug: '', depth: 0 };
+            const parts = m[1].split('/').filter(Boolean);
+            return { slug: (parts[0] || '').toLowerCase(), depth: parts.length };
+          }
+
+          async function main() {
+            // ---- Sticky store: titles/timestamps/thumbs refresh every run, but
+            // descriptions and anything that has rolled out of the sitemap's
+            // 100-entry window persist here. This is what lets the index grow
+            // past the window over time.
+            let articles = new Map();
+            try {
+              JSON.parse(fs.readFileSync('articles.json', 'utf8'))
+                .forEach(a => { if (a.url) articles.set(a.url, a); });
+              console.log(`Loaded ${articles.size} existing articles`);
+            } catch (e) {
+              console.log('No existing articles.json, starting fresh');
+            }
+
+            // ---- STEP 1: the stories sitemap (ONE request) ----
+            console.log(`Fetching ${STORIES_SITEMAP}`);
+            const xml = await get(STORIES_SITEMAP);
+
+            let seen = 0, added = 0, skipped = 0;
+            const blockRegex = /<url>([\s\S]*?)<\/url>/g;
+            let block;
+            while ((block = blockRegex.exec(xml)) !== null) {
+              const b = block[1];
+              const url = ((b.match(/<loc>([^<]+)<\/loc>/) || [, ''])[1]).trim();
+              if (!url || !/\/news\//.test(url)) continue;
+              seen++;
+
+              const lang = ((b.match(/<news:language>([^<]*)</) || [, ''])[1]).trim().toLowerCase();
+              if (lang && !LANG_ALLOW.has(lang)) { skipped++; continue; }
+
+              const { slug, depth } = pathInfo(url);
+              if (!slug || depth !== 1 || CATEGORY_SLUGS.has(slug)) { skipped++; continue; }
+
+              const published = ((b.match(/<news:publication_date>([^<]+)</) || [, ''])[1]).trim();
+              const title = decodeXml((b.match(/<news:title>([^<]*)</) || [, ''])[1]);
+              const thumb = ((b.match(/<image:loc>([^<]+)</) || [, ''])[1]).trim();
+
+              const existing = articles.get(url);
+              if (!existing) {
+                articles.set(url, {
+                  title, url, slug,
+                  date: published.slice(0, 10),
+                  thumb, desc: '', published,
+                });
+                added++;
+              } else {
+                // Refresh the fields the sitemap gives us for free, so CMS title
+                // edits and mid-match thumbnail swaps are picked up at no cost.
+                if (title) existing.title = title;
+                if (published) { existing.published = published; existing.date = published.slice(0, 10); }
+                if (thumb) existing.thumb = thumb;
+                existing.slug = slug;
+              }
+            }
+            console.log(`Sitemap: ${seen} entries, ${added} new, ${skipped} skipped (hub/nested/language)`);
+
+            // ---- STEP 2: descriptions are the ONLY thing needing a page fetch ----
+            const hydratable = new Set(
+              Array.from(articles.values())
+                .sort((a, b) => (b.published || b.date || '').localeCompare(a.published || a.date || ''))
+                .slice(0, HYDRATE_WINDOW)
+                .map(a => a.url)
+            );
+            const needsDesc = Array.from(articles.values())
+              .filter(a => !a.desc && hydratable.has(a.url))
+              .sort((a, b) => (b.published || b.date || '').localeCompare(a.published || a.date || ''))
+              .slice(0, MAX_DESC_BACKFILL);
+
+            console.log(`Backfilling descriptions for ${needsDesc.length} articles...`);
+            for (let i = 0; i < needsDesc.length; i += BATCH_SIZE) {
+              const batch = needsDesc.slice(i, i + BATCH_SIZE);
+              await Promise.all(batch.map(async article => {
+                try {
+                  const html = await get(article.url);
+                  const desc = meta(html, 'og:description');
+                  if (desc) article.desc = decodeXml(desc);
+                } catch (e) {
+                  console.warn(`Could not fetch desc: ${article.url}`);
+                }
+              }));
+              await new Promise(r => setTimeout(r, 200));
+              if (i && i % 50 === 0) console.log(`  ${i}/${needsDesc.length} descriptions processed`);
+            }
+
+            // ---- Write the full sticky store, newest-first ----
+            const arr = Array.from(articles.values())
+              .filter(a => a.published || a.date)
+              .sort((a, b) => (b.published || b.date || '').localeCompare(a.published || a.date || ''));
+            fs.writeFileSync('articles.json', JSON.stringify(arr));
+            console.log(`Done — ${arr.length} articles written to articles.json`);
+
+            // ---- Write the slim index the widget actually loads ----
+            const recent = arr.slice(0, RECENT_COUNT);
+            fs.writeFileSync('articles-recent.json', JSON.stringify(recent));
+            console.log(`Done — ${recent.length} articles written to articles-recent.json`);
+          }
+
+          main().catch(err => { console.error(err); process.exit(1); });
+          EOF
+
+      - name: Commit and push articles.json
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add articles.json articles-recent.json
+          git diff --staged --quiet || (git commit -m "chore: update article index [skip ci]" && git push)

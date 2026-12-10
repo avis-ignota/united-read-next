@@ -103,9 +103,11 @@ enormous margin.
    Falcons extractors already try both orders, so they survive — but this would
    silently break a naive rewrite.
 
-One more difference: `og:image` on an article page is
-`t_editorial_landscape_3_4_desktop`, a 3:4 crop. The sitemap's `t_ratio16_9` is
-the right one for the card, so prefer the sitemap image over `og:image`.
+One more difference: prefer the sitemap's `<image:loc>` over the article page's
+`og:image`. Measured: the sitemap image is a true 16:9 **1280x720** (~115KB),
+while `og:image` is only **400x225**. (Correction to an earlier draft of this
+note: despite being named `t_editorial_landscape_3_4_desktop`, that `og:image`
+is also 16:9, not a 3:4 crop — it is simply much smaller.)
 
 ## Effort
 
